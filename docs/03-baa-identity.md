@@ -24,6 +24,23 @@ Items are stored in access group `2bit-identity` under names derived from the la
 
 A cached certificate is returned when all of these hold:
 
+```mermaid
+flowchart TD
+    Q["DeviceIdentityIssueClientCertificate(opts)"] --> C{"keychain items for label<br/>2bit-identity present?"}
+    C -->|no| ISS["issue via mobileactivationd → humbug/baa"]
+    C -->|yes| R1{"ref key valid in SEP?"}
+    R1 -->|no| ISS
+    R1 -->|yes| R2{"leaf key == BIK key?"}
+    R2 -->|no| ISS
+    R2 -->|yes| R3{"RTC reset count unchanged?"}
+    R3 -->|no| ISS
+    R3 -->|yes| R4{"elapsed < 90% of validity?"}
+    R4 -->|no| ISS
+    R4 -->|yes| OUT["return cached leaf + Sub CA1 + synced date"]
+    ISS --> ST["store RK, certs, server Date, monotonic clock, RTC count"] --> OUT
+```
+
+
 - the reference key is still valid in the SEP;
 - the leaf public key matches the BIK public key;
 - the RTC reset count has not changed;

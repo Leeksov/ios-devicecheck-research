@@ -4,6 +4,15 @@ Black-box observations of `api[.development].devicecheck.apple.com` using only t
 
 ## Results
 
+```mermaid
+flowchart LR
+    T1["token: device X, BAA key 1"] --> DEV["Apple: device identity<br/>from leaf identifiers"]
+    T2["token: device X, BAA key 2"] --> DEV
+    DEV --> S1[("bits[X, team]<br/>development")]
+    DEV --> S2[("bits[X, team]<br/>production")]
+```
+
+
 | Experiment | Result |
 |---|---|
 | `validate_device_token`, fresh token, production and development | 200 / 200 |
