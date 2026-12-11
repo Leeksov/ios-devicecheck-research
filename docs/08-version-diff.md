@@ -4,7 +4,7 @@ Binaries: `devicecheckd` pulled from devices (17.2.1, 26.0.1); frameworks from t
 
 ## Token
 
-Unchanged between 17.2.1 and 26.0.1: format version 2, same offsets, AKS class 11, HKDF length 44, AES-256-GCM, same hard-coded server key. 27.3 beta 4 still embeds the same key as the fallback; the encryption routine was not re-verified for 27.3.
+Unchanged between 17.2.1 and 26.0.1: format version 2, same offsets, AKS class 11, HKDF length 44, AES-256-GCM, same hard-coded server key. 27.3 beta 2 still embeds the same key as the fallback; the encryption routine was not re-verified for 27.3.
 
 ## 17.2.1 → 26.0.1
 
@@ -15,7 +15,7 @@ Unchanged between 17.2.1 and 26.0.1: format version 2, same offsets, AKS class 1
 - `-[DCClientHandler entitlementsValidatedForPID:]` appears (`proc_pidinfo`, flag `0x4000`) but is not called on the token or BAA signing paths.
 - `shouldAcceptNewConnection` still accepts every client; `baaSignatureForData:` still has no client check.
 
-## 26.0.1 → 27.3 beta 4
+## 26.0.1 → 27.3 beta 2
 
 `DCDeviceMetadataProtocol`, the interface the daemon exports to apps:
 

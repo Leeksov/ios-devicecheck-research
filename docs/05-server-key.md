@@ -18,9 +18,9 @@ flowchart TD
 
 Error codes in domain `com.apple.twobit.fetcherror`: −3100 no results, −3101 catalog missing, −3200 asset not parseable, −1208 query failure.
 
-The public catalog `https://mesu.apple.com/assets/com_apple_MobileAsset_DeviceCheck/com_apple_MobileAsset_DeviceCheck.xml` was signed but contained no assets on 2026-12-11, so every device in practice uses the hard-coded key. The same key is present in the 17.2.1, 26.0.1 and 27.3 beta 4 binaries and in every captured token.
+The public catalog `https://mesu.apple.com/assets/com_apple_MobileAsset_DeviceCheck/com_apple_MobileAsset_DeviceCheck.xml` was signed but contained no assets on 2026-12-11, so every device in practice uses the hard-coded key. The same key is present in the 17.2.1, 26.0.1 and 27.3 beta 2 binaries and in every captured token.
 
-## iOS 27.3 beta 4
+## iOS 27.3 beta 2
 
 `DeviceCheckInternal` replaces the MobileAsset path with a key-rotation subsystem behind a feature flag (`DeviceCheck Key Rotation feature flag enabled`):
 

@@ -16,7 +16,7 @@ Expected results:
 | iOS | generateToken | baaSignatureForData: |
 |---|---|---|
 | < 26.7 (tested 17.2.1, 26.0.1) | token | valid signature + identifiers |
-| ≥ 26.7 / 27 | token | XPC error expected: selector removed from the exported interface (derived from the 27.3 beta 4 diff) |
+| ≥ 26.7 / 27 | token | XPC error expected: selector removed from the exported interface (derived from the 27.3 beta 2 diff) |
 
 ## Build
 
