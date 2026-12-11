@@ -9,6 +9,8 @@
 #import <objc/message.h>
 #import <sys/utsname.h>
 #import <compression.h>
+#import <os/log.h>
+#import <CommonCrypto/CommonDigest.h>
 
 #pragma mark - minimal DER reader
 
@@ -68,6 +70,61 @@ static NSData *rawInflate(NSData *in) {
     NSData *d = n ? [NSData dataWithBytes:dst length:n] : nil; free(dst); return d;
 }
 
+
+#pragma mark - minimal CBOR reader (RFC 8949 subset: uint, nint, bytes, text, array, map)
+
+@interface CB : NSObject @property const uint8_t *p; @property size_t n; @end
+@implementation CB
+- (uint64_t)arg:(uint8_t)ai {
+    if (ai < 24) return ai;
+    size_t k = ai == 24 ? 1 : ai == 25 ? 2 : ai == 26 ? 4 : 8; uint64_t v = 0;
+    for (size_t i = 0; i < k && self.n; i++) { v = (v << 8) | *self.p; self.p++; self.n--; }
+    return v;
+}
+- (id)read {
+    if (!self.n) return nil;
+    uint8_t b = *self.p; self.p++; self.n--;
+    uint8_t mt = b >> 5; uint64_t a = [self arg:b & 0x1f];
+    switch (mt) {
+        case 0: return @(a);
+        case 1: return @(-1 - (int64_t)a);
+        case 2: { size_t l = MIN(a, self.n); NSData *d = [NSData dataWithBytes:self.p length:l]; self.p += l; self.n -= l; return d; }
+        case 3: { size_t l = MIN(a, self.n); NSString *t = [[NSString alloc] initWithBytes:self.p length:l encoding:NSUTF8StringEncoding]; self.p += l; self.n -= l; return t ?: @""; }
+        case 4: { NSMutableArray *r = [NSMutableArray array]; for (uint64_t i = 0; i < a; i++) { id x = [self read]; if (x) [r addObject:x]; } return r; }
+        case 5: { NSMutableDictionary *r = [NSMutableDictionary dictionary]; for (uint64_t i = 0; i < a; i++) { id k = [self read]; id v = [self read]; if (k && v) r[k] = v; } return r; }
+        default: return nil;
+    }
+}
+@end
+static id cborDecode(NSData *d) { CB *c = [CB new]; c.p = d.bytes; c.n = d.length; return [c read]; }
+static NSData *sha256(NSData *d) { uint8_t h[32]; CC_SHA256(d.bytes, (CC_LONG)d.length, h); return [NSData dataWithBytes:h length:32]; }
+static NSString *hexs(NSData *d, NSUInteger max) {
+    NSMutableString *s = [NSMutableString string]; const uint8_t *b = d.bytes;
+    for (NSUInteger i = 0; i < MIN(d.length, max); i++) [s appendFormat:@"%02x", b[i]];
+    if (d.length > max) [s appendString:@"…"]; return s;
+}
+// authenticatorData: rpIdHash(32) flags(1) signCount(4) [aaguid(16) credIdLen(2) credId credPubKey(COSE)]
+static NSArray *authDataRows(NSData *ad) {
+    NSMutableArray *r = [NSMutableArray array];
+    if (ad.length < 37) return r;
+    const uint8_t *p = ad.bytes; uint32_t cnt = (p[33] << 24) | (p[34] << 16) | (p[35] << 8) | p[36];
+    [r addObject:@[@"authData.rpIdHash", hexs([ad subdataWithRange:NSMakeRange(0, 32)], 32)]];
+    [r addObject:@[@"authData.flags", [NSString stringWithFormat:@"0x%02x (UP=%d UV=%d AT=%d ED=%d)", p[32], p[32] & 1, (p[32] >> 2) & 1, (p[32] >> 6) & 1, (p[32] >> 7) & 1]]];
+    [r addObject:@[@"authData.signCount", [NSString stringWithFormat:@"%u", cnt]]];
+    if (ad.length >= 55 && (p[32] & 0x40)) {
+        NSData *aaguid = [ad subdataWithRange:NSMakeRange(37, 16)];
+        NSString *ag = [[NSString alloc] initWithData:aaguid encoding:NSASCIIStringEncoding];
+        uint16_t l = (p[53] << 8) | p[54];
+        [r addObject:@[@"authData.aaguid", [NSString stringWithFormat:@"%@ (%@)", hexs(aaguid, 16), [ag stringByTrimmingCharactersInSet:NSCharacterSet.controlCharacterSet]]]];
+        [r addObject:@[@"authData.credentialId", ad.length >= 55u + l ? [[ad subdataWithRange:NSMakeRange(55, l)] base64EncodedStringWithOptions:0] : @"?"]];
+        if (ad.length > 55u + l) {
+            NSDictionary *cose = cborDecode([ad subdataWithRange:NSMakeRange(55 + l, ad.length - 55 - l)]);
+            [r addObject:@[@"authData.credentialPublicKey (COSE)", [NSString stringWithFormat:@"kty=%@ alg=%@ crv=%@ x=%@ y=%@", cose[@1], cose[@3], cose[@-1], hexs(cose[@-2], 8), hexs(cose[@-3], 8)]]];
+        }
+    }
+    return r;
+}
+
 #pragma mark - UI
 
 @interface Row : NSObject @property NSString *k, *v; @end
@@ -90,6 +147,7 @@ static Row *R(NSString *k, NSString *v) { Row *r = [Row new]; r.k = k; r.v = v ?
     [self run];
 }
 - (void)setRows:(NSArray<Row *> *)rows section:(NSString *)title {
+    for (Row *r in rows) os_log(OS_LOG_DEFAULT, "DCPROBE [%{public}@] %{public}@ = %{public}@", title, r.k, r.v);
     dispatch_async(dispatch_get_main_queue(), ^{
         NSUInteger i = [self.titles indexOfObject:title];
         if (i == NSNotFound) { [self.titles addObject:title]; [self.sections addObject:[rows mutableCopy]]; }
@@ -107,7 +165,9 @@ static Row *R(NSString *k, NSString *v) { Row *r = [Row new]; r.k = k; r.v = v ?
                     R(@"Bundle ID", NSBundle.mainBundle.bundleIdentifier)] section:@"Device"];
     [self setRows:@[R(@"Status", @"running…")] section:@"DCDevice.generateToken (public API)"];
     [self setRows:@[R(@"Status", @"running…")] section:@"devicecheckd baaSignatureForData: (private XPC)"];
+    [self setRows:@[R(@"Status", @"running…")] section:@"App Attest (DCAppAttestService)"];
     [self runToken]; [self runBAA];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self runAppAttest]; });
 }
 
 - (void)runToken {
@@ -174,6 +234,72 @@ static Row *R(NSString *k, NSString *v) { Row *r = [Row new]; r.k = k; r.v = v ?
         [c invalidate];
     };
     ((void (*)(id, SEL, id, id))objc_msgSend)(proxy, NSSelectorFromString(@"baaSignatureForData:completion:"), msg, cb);
+}
+
+
+- (void)runAppAttest {
+    NSString *sec = @"App Attest (DCAppAttestService)";
+    DCAppAttestService *svc = DCAppAttestService.sharedService;
+    NSMutableArray *rows = [NSMutableArray arrayWithObject:R(@"isSupported", svc.isSupported ? @"YES" : @"NO")];
+    if (!svc.isSupported) { [self setRows:rows section:sec]; return; }
+    NSMutableDictionary *rep = [NSMutableDictionary dictionary]; self.report[@"appAttest"] = rep;
+    [svc generateKeyWithCompletionHandler:^(NSString *keyId, NSError *e1) {
+        [rows addObject:R(@"generateKey → keyId", keyId ?: e1.description)];
+        if (!keyId) { [self setRows:rows section:sec]; return; }
+        rep[@"keyId"] = keyId;
+        NSData *challenge = [[NSString stringWithFormat:@"dcprobe-attest-%@", NSUUID.UUID.UUIDString] dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *cdh = sha256(challenge);
+        [svc attestKey:keyId clientDataHash:cdh completionHandler:^(NSData *att, NSError *e2) {
+            if (!att) { [rows addObject:R(@"attestKey", e2.description)]; [self setRows:rows section:sec]; return; }
+            rep[@"attestation"] = [att base64EncodedStringWithOptions:0]; rep[@"attestChallenge"] = [challenge base64EncodedStringWithOptions:0];
+            NSDictionary *o = cborDecode(att);
+            NSDictionary *st = o[@"attStmt"]; NSArray *x5c = st[@"x5c"]; NSData *ad = o[@"authData"];
+            [rows addObject:R(@"attestation size", [NSString stringWithFormat:@"%lu bytes CBOR", (unsigned long)att.length])];
+            [rows addObject:R(@"fmt", o[@"fmt"])];
+            [rows addObject:R(@"attStmt keys", [[st.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "])];
+            for (NSData *c in x5c) {
+                SecCertificateRef cr = SecCertificateCreateWithData(NULL, (__bridge CFDataRef)c);
+                [rows addObject:R(@"x5c", cr ? (__bridge_transfer NSString *)SecCertificateCopySubjectSummary(cr) : @"?")]; if (cr) CFRelease(cr);
+            }
+            [rows addObject:R(@"receipt", [NSString stringWithFormat:@"%lu bytes", (unsigned long)[st[@"receipt"] length]])];
+            for (NSArray *kv in authDataRows(ad)) [rows addObject:R(kv[0], kv[1])];
+            // Apple's documented check: credCert ext 1.2.840.113635.100.8.2 contains SHA256(authData || clientDataHash)
+            NSMutableData *nd = [ad mutableCopy]; [nd appendData:cdh]; NSData *nonce = sha256(nd);
+            NSData *leaf = x5c.firstObject;
+            BOOL nonceOK = leaf && [leaf rangeOfData:nonce options:0 range:NSMakeRange(0, leaf.length)].location != NSNotFound;
+            [rows addObject:R(@"nonce SHA256(authData‖clientDataHash) in credCert", nonceOK ? @"YES" : @"NO")];
+            NSData *keyIdData = [[NSData alloc] initWithBase64EncodedString:keyId options:0];
+            SecCertificateRef lc = leaf ? SecCertificateCreateWithData(NULL, (__bridge CFDataRef)leaf) : NULL;
+            SecKeyRef pk = lc ? SecCertificateCopyKey(lc) : NULL;
+            NSData *pkRaw = pk ? (__bridge_transfer NSData *)SecKeyCopyExternalRepresentation(pk, NULL) : nil;
+            [rows addObject:R(@"keyId == SHA256(credCert public key)", [sha256(pkRaw ?: [NSData data]) isEqualToData:keyIdData] ? @"YES" : @"NO")];
+            [self setRows:rows section:sec];
+            [self runAssertions:svc keyId:keyId pubKey:pk rows:rows rep:rep left:2];
+            if (lc) CFRelease(lc);
+        }];
+    }];
+}
+
+- (void)runAssertions:(DCAppAttestService *)svc keyId:(NSString *)keyId pubKey:(SecKeyRef)pk rows:(NSMutableArray *)rows rep:(NSMutableDictionary *)rep left:(int)left {
+    NSString *sec = @"App Attest (DCAppAttestService)";
+    if (left == 0) { if (pk) CFRelease(pk); return; }
+    if (pk) CFRetain(pk);
+    NSData *req = [[NSString stringWithFormat:@"dcprobe-assert-%@", NSUUID.UUID.UUIDString] dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *cdh = sha256(req);
+    [svc generateAssertion:keyId clientDataHash:cdh completionHandler:^(NSData *as, NSError *e) {
+        int idx = 3 - left;
+        if (!as) { [rows addObject:R([NSString stringWithFormat:@"assertion #%d", idx], e.description)]; [self setRows:rows section:sec]; if (pk) CFRelease(pk); return; }
+        NSDictionary *o = cborDecode(as); NSData *sig = o[@"signature"]; NSData *ad = o[@"authenticatorData"];
+        NSMutableData *nd = [ad mutableCopy]; [nd appendData:cdh];
+        BOOL ok = pk && SecKeyVerifySignature(pk, kSecKeyAlgorithmECDSASignatureMessageX962SHA256, (__bridge CFDataRef)sha256(nd), (__bridge CFDataRef)sig, NULL);
+        NSArray *adr = authDataRows(ad);
+        [rows addObject:R([NSString stringWithFormat:@"assertion #%d", idx], [NSString stringWithFormat:@"%lu B, keys %@, signCount %@, sig valid %@",
+            (unsigned long)as.length, [[o.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","], adr.count > 2 ? adr[2][1] : @"?", ok ? @"YES" : @"NO"])];
+        rep[[NSString stringWithFormat:@"assertion%d", idx]] = [as base64EncodedStringWithOptions:0];
+        [self setRows:rows section:sec];
+        [self runAssertions:svc keyId:keyId pubKey:pk rows:rows rep:rep left:left - 1];
+        if (pk) CFRelease(pk);
+    }];
 }
 
 - (void)copyReport {
