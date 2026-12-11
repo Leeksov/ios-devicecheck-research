@@ -1,0 +1,3 @@
+{ "name": "devicecheck-frida-agents", "private": true, "type": "module",
+  "dependencies": { "frida-objc-bridge": "^8.0.0" },
+  "devDependencies": { "frida-compile": "^17.0.0", "@types/frida-gum": "^19.0.0" } }
